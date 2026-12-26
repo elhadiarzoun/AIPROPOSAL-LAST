@@ -25,9 +25,7 @@ module.exports = async function handler(req, res) {
       : "";
 
     if (!apiKey) {
-      return res
-        .status(503)
-        .json({ error: "No API key configured; client fallback active" });
+      return res.status(200).json({ fallback: true, source: "fallback" });
     }
 
     const relevant = catalogItems.filter(
@@ -91,7 +89,7 @@ module.exports = async function handler(req, res) {
     clearTimeout(timer);
 
     if (!llmRes.ok) {
-      return res.status(502).json({ error: "Upstream LLM error" });
+      return res.status(200).json({ fallback: true, source: "fallback" });
     }
 
     const data = await llmRes.json();
@@ -105,6 +103,6 @@ module.exports = async function handler(req, res) {
 
     return res.status(200).json({ proposal, source: "llm" });
   } catch (err) {
-    return res.status(500).json({ error: "Generation failed" });
+    return res.status(200).json({ fallback: true, source: "fallback" });
   }
 };
