@@ -12,6 +12,7 @@ module.exports = async function handler(req, res) {
       clientName = "Valued Client",
       sector = "Smart Home & Lighting",
       currency = "EGP",
+      language = "en",
       rawInquiry = "",
       catalogItems = [],
     } = body;
@@ -34,8 +35,12 @@ module.exports = async function handler(req, res) {
     const contextRows = (relevant.length ? relevant : catalogItems).map(
       (item) => ({
         Item_Code: item.Item_Code,
-        Item_Name: item.Item_Name,
-        Unit: item.Unit,
+        Company_Name: item.Company_Name || companyName,
+        Item_Name:
+          language === "ar" && item.Item_Name_AR
+            ? item.Item_Name_AR
+            : item.Item_Name,
+        Unit: language === "ar" && item.Unit_AR ? item.Unit_AR : item.Unit,
         Unit_Price:
           currency === "USD"
             ? item.Unit_Price_USD
@@ -46,7 +51,10 @@ module.exports = async function handler(req, res) {
             : item.Unit_Price_EGP,
         Currency: currency,
         Timeframe_Days: item.Timeframe_Days,
-        Standard_Scope_Note: item.Standard_Scope_Note,
+        Standard_Scope_Note:
+          language === "ar" && item.Standard_Scope_Note_AR
+            ? item.Standard_Scope_Note_AR
+            : item.Standard_Scope_Note,
       })
     );
 
@@ -57,6 +65,11 @@ module.exports = async function handler(req, res) {
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
+
+    const langInstruction =
+      language === "ar"
+        ? "Write ALL output text fields (executiveSummary, scopeOfWork, lineItems[].item, lineItems[].unit, timelineSummary, termsAndConditions) in clear, professional business Arabic."
+        : "Write ALL output text fields in clear, professional business English.";
 
     const llmRes = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -74,11 +87,11 @@ module.exports = async function handler(req, res) {
             role: "system",
             content: `You are a senior technical pre-sales engineer for "${
               companyName || "our contracting company"
-            }". Return ONLY valid JSON with keys: executiveSummary (string), scopeOfWork (string[]), lineItems ([{item, qty, unit, unitPrice, timeframeDays}]), timelineSummary (string), termsAndConditions (string[]). Match unit prices in ${currency} from the catalog.`,
+            }". ${langInstruction} Return ONLY valid JSON with keys: executiveSummary (string), scopeOfWork (string[]), lineItems ([{item, qty, unit, unitPrice, timeframeDays}]), timelineSummary (string), termsAndConditions (string[]). Match unit prices in ${currency} from the catalog.`,
           },
           {
             role: "user",
-            content: `Client: ${clientName}\nSector: ${sector}\nCurrency: ${currency}\nInquiry:\n${rawInquiry}\n\nCatalog:\n${JSON.stringify(
+            content: `Client: ${clientName}\nSector: ${sector}\nCurrency: ${currency}\nLanguage: ${language}\nInquiry:\n${rawInquiry}\n\nCatalog:\n${JSON.stringify(
               contextRows
             )}`,
           },
