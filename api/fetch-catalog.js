@@ -9,7 +9,9 @@ module.exports = async function handler(req, res) {
     const rawUrl = body.url ? String(body.url).trim() : "";
 
     if (!rawUrl) {
-      return res.status(400).json({ error: "CSV URL is required." });
+      return res
+        .status(400)
+        .json({ error: "Google Sheet or Script URL is required." });
     }
 
     const parsed = new URL(rawUrl);
@@ -36,16 +38,18 @@ module.exports = async function handler(req, res) {
     ) {
       const m = parsed.pathname.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
       if (m && m[1]) {
-        targetUrl = `https://docs.google.com/spreadsheets/d/${m[1]}/export?format=csv`;
+        const gid = parsed.searchParams.get("gid") || "0";
+        targetUrl = `https://docs.google.com/spreadsheets/d/${m[1]}/export?format=csv&gid=${gid}`;
       }
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
+    const timer = setTimeout(() => controller.abort(), 15000);
 
     const r = await fetch(targetUrl, {
       redirect: "follow",
       signal: controller.signal,
+      headers: { Accept: "application/json,text/csv,text/plain,*/*" },
     });
 
     clearTimeout(timer);
@@ -53,21 +57,37 @@ module.exports = async function handler(req, res) {
     if (!r.ok) {
       return res
         .status(400)
-        .json({ error: `HTTP ${r.status} fetching Google Sheet CSV.` });
+        .json({ error: `HTTP ${r.status} fetching Google Sheet.` });
     }
 
-    const csvText = await r.text();
-    if (
-      csvText.trimStart().slice(0, 120).toLowerCase().includes("<!doctype html")
-    ) {
+    const text = await r.text();
+    const sample = text.trimStart().slice(0, 150).toLowerCase();
+
+    if (sample.startsWith("<!doctype html") || sample.startsWith("<html")) {
       return res.status(400).json({
         error:
-          "Google returned an HTML login page. Use File → Share → Publish to web → CSV.",
+          "Google returned an HTML sign-in/error page. Use Google Apps Script Web App URL for private Drive sheets.",
       });
     }
 
-    return res.status(200).json({ csvText });
+    if (text.trimStart().startsWith("{")) {
+      try {
+        const json = JSON.parse(text);
+        if (json.error) {
+          return res.status(400).json({ error: json.error });
+        }
+        if (Array.isArray(json.items)) {
+          return res.status(200).json({ items: json.items });
+        }
+      } catch {
+        // Fall through to CSV
+      }
+    }
+
+    return res.status(200).json({ csvText: text });
   } catch (err) {
-    return res.status(500).json({ error: "Failed to fetch CSV URL." });
+    return res
+      .status(500)
+      .json({ error: "Failed to fetch catalog from Google." });
   }
 };
