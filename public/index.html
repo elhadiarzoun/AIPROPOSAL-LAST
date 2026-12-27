@@ -661,7 +661,8 @@
       if (currency === 'USD') return item.Unit_Price_USD;
       if (currency === 'SAR') return item.Unit_Price_SAR;
       if (currency === 'AED') return item.Unit_Price_AED;
-      return item.Unit_Price_EGP;
+      if (currency === 'EGP') return item.Unit_Price_EGP;
+      return undefined;
     }
 
     function getCatalogItemName(item) {
@@ -676,13 +677,19 @@
       return state.lang === 'ar' && item.Standard_Scope_Note_AR ? item.Standard_Scope_Note_AR : item.Standard_Scope_Note;
     }
 
+    function catalogVatPercent() {
+      const withVat = (state.catalogItems || []).find((i) => i.VAT_Percent !== '' && i.VAT_Percent !== undefined && Number.isFinite(Number(i.VAT_Percent)) && Number(i.VAT_Percent) >= 0);
+      return withVat ? Number(withVat.VAT_Percent) : 14;
+    }
+
     function computeProposalFinancials(doc) {
       const subtotal = doc.lineItems.reduce((s, r) => s + (Number(r.qty) || 0) * (Number(r.unitPrice) || 0), 0);
-      const vatPct = Math.max(0, Number(doc.vatPercent) || 0);
-      const vatAmount = subtotal * (vatPct / 100);
-      const grandTotal = subtotal + vatAmount;
       const marginPct = Math.max(0, Number(doc.profitMargin) || 0);
       const profitAmount = subtotal * (marginPct / 100);
+      const taxableBase = subtotal + profitAmount;
+      const vatPct = Math.max(0, Number(doc.vatPercent) || 0);
+      const vatAmount = taxableBase * (vatPct / 100);
+      const grandTotal = taxableBase + vatAmount;
       const totalDays = doc.lineItems.reduce((s, r) => s + (Number(r.timeframeDays) || 0), 0);
       return { subtotal, vatPct, vatAmount, grandTotal, marginPct, profitAmount, totalDays };
     }
@@ -766,6 +773,57 @@
       return anySector.length ? anySector : base;
     }
 
+    function findQty(text, regexes) {
+      for (const re of regexes) {
+        const m = text.match(re);
+        if (m && m[1]) {
+          const v = parseInt(m[1], 10);
+          if (v > 0 && v < 5000) return v;
+        }
+      }
+      return null;
+    }
+
+    // Returns the quantity stated in the inquiry, or a placeholder that must be confirmed.
+    function estimateQty(name, low) {
+      let stated = null;
+      let placeholder = 1;
+      if (name.includes('motion sensor')) {
+        stated = findQty(low, [/(\d+)\s*(?:pir|motion|sensors?|حساس)/i]);
+        placeholder = (findQty(low, [/(\d+)\s*-?\s*(?:floors?|طوابق|طابق|أدوار|دور)/i]) ?? 3) * 2;
+      } else if (name.includes('keypad')) {
+        stated = findQty(low, [/(\d+)\s*(?:wall\s*)?(?:touch\s*)?(?:keypads?|مفاتيح|مفتاح)/i]);
+        placeholder = 4;
+      } else if (name.includes('detector')) {
+        stated = findQty(low, [/(\d+)\s*(?:optical\s*)?(?:smoke|heat)?\s*(?:detectors?|كاشف|كواشف)/i]);
+        placeholder = 16;
+      } else if (name.includes('call point') || name.includes('sounder')) {
+        stated = findQty(low, [/(\d+)\s*(?:manual\s*)?(?:break-glass|call points?|sounders?|كاسر)/i]);
+        placeholder = 4;
+      } else if (name.includes('workflow')) {
+        stated = findQty(low, [/(\d+)\s*(?:n8n\s*)?(?:workflows?|مسارات)/i]);
+        placeholder = 3;
+      } else if (name.includes('5 ton')) {
+        stated = findQty(low, [/(\d+)\s*[x×]?\s*5[\s-]*(?:ton|طن)/i]);
+        placeholder = Math.max(1, Math.round((findQty(low, [/(\d+)\s*(?:tons?|طن)/i]) ?? 10) / 5));
+      } else if (name.includes('ductwork')) {
+        stated = findQty(low, [/(\d+)\s*(?:sqm|m2|متر(?:\s*مربع)?)\s*(?:insulated\s*)?(?:gi\s*)?(?:duct|دكت)/i]);
+        placeholder = 65;
+      } else if (name.includes('thermostat')) {
+        stated = findQty(low, [/(\d+)\s*(?:smart\s*)?(?:wi-fi\s*)?(?:zone\s*)?(?:thermostats?|ثرموستات)/i]);
+        placeholder = 4;
+      } else if (name.includes('gypsum')) {
+        stated = findQty(low, [/(\d+)\s*(?:sqm|m2|متر(?:\s*مربع)?)\s*(?:قواطيع|أسقف|moisture|gypsum)/i]);
+        placeholder = 90;
+      } else if (name.includes('epoxy')) {
+        stated = findQty(low, [/(\d+)\s*(?:sqm|m2|متر(?:\s*مربع)?)\s*(?:أرضيات|heavy|epoxy)/i]);
+        placeholder = 100;
+      } else {
+        return { qty: 1, confirmed: true };
+      }
+      return stated !== null ? { qty: stated, confirmed: true } : { qty: placeholder, confirmed: false };
+    }
+
     function generateDeterministic(companyName, clientName, sector, currency, inquiry) {
       const low = inquiry.toLowerCase();
       const items = getCompanyFilteredCatalog(sector);
@@ -798,24 +856,23 @@
       const matched = scored.filter((x) => x.score > 0).map((x) => x.it);
       const selected = (matched.length >= 2 ? matched : scored.slice(0, 3).map((x) => x.it)).slice(0, 6);
 
-      const lineItems = selected.map((c) => {
-        const n = c.Item_Name.toLowerCase();
-        let qty = 1;
-        if (n.includes('motion sensor')) qty = extractNum(low, [/(\d+)\s*(?:pir|motion|sensors?|حساس)/i], extractNum(low, [/(\d+)\s*-?\s*(?:floors?|طوابق|طابق|أدوار|دور)/i], 3) * 2);
-        else if (n.includes('keypad')) qty = extractNum(low, [/(\d+)\s*(?:wall\s*)?(?:touch\s*)?(?:keypads?|مفاتيح|مفتاح)/i, /(\d+)\s*-?\s*(?:floors?|طوابق|أدوار)/i], 4);
-        else if (n.includes('detector')) qty = extractNum(low, [/(\d+)\s*(?:optical\s*)?(?:smoke|heat)?\s*(?:detectors?|كاشف|كواشف)/i], 16);
-        else if (n.includes('call point') || n.includes('sounder')) qty = extractNum(low, [/(\d+)\s*(?:manual\s*)?(?:break-glass|call points?|sounders?|كاسر)/i], 4);
-        else if (n.includes('workflow')) qty = extractNum(low, [/(\d+)\s*(?:n8n\s*)?(?:workflows?|مسارات)/i], 3);
-        else if (n.includes('5 ton')) qty = extractNum(low, [/(\d+)\s*[x×]?\s*5[\s-]*(?:ton|طن)/i], Math.max(1, Math.round(extractNum(low, [/(\d+)\s*(?:tons?|طن)/i], 10) / 5)));
-        else if (n.includes('ductwork')) qty = extractNum(low, [/(\d+)\s*(?:sqm|m2|متر(?:\s*مربع)?)\s*(?:insulated\s*)?(?:gi\s*)?(?:duct|دكت)/i], 65);
-        else if (n.includes('thermostat')) qty = extractNum(low, [/(\d+)\s*(?:smart\s*)?(?:wi-fi\s*)?(?:zone\s*)?(?:thermostats?|ثرموستات)/i], 4);
-        else if (n.includes('gypsum')) qty = extractNum(low, [/(\d+)\s*(?:sqm|m2|متر(?:\s*مربع)?)\s*(?:قواطيع|أسقف|moisture|gypsum)/i], 90);
-        else if (n.includes('epoxy')) qty = extractNum(low, [/(\d+)\s*(?:sqm|m2|متر(?:\s*مربع)?)\s*(?:أرضيات|heavy|epoxy)/i], 100);
+      const priced = selected.filter((c) => {
+        const p = Number(getCatalogPrice(c, currency));
+        return Number.isFinite(p) && p > 0;
+      });
+      if (!priced.length) {
+        throw new Error('No catalog prices found in ' + currency + '.');
+      }
+
+      const lineItems = priced.map((c) => {
+        const { qty, confirmed } = estimateQty(c.Item_Name.toLowerCase(), low);
+        const baseName = getCatalogItemName(c);
+        const flag = confirmed ? '' : (state.lang === 'ar' ? ' [تأكيد الكمية]' : ' [confirm qty]');
         return {
-          item: getCatalogItemName(c),
+          item: baseName + flag,
           qty,
           unit: getCatalogUnit(c),
-          unitPrice: getCatalogPrice(c, currency),
+          unitPrice: Number(getCatalogPrice(c, currency)),
           timeframeDays: c.Timeframe_Days,
         };
       });
@@ -894,7 +951,14 @@
         source = data.source === 'llm' ? 'llm' : 'fallback';
       } catch {
         await minDelay;
-        result = generateDeterministic(state.companyName, state.clientName, state.sector, state.currency, state.rawInquiry);
+        try {
+          result = generateDeterministic(state.companyName, state.clientName, state.sector, state.currency, state.rawInquiry);
+        } catch (err) {
+          state.isGenerating = false;
+          render();
+          toast(state.lang === 'ar' ? 'تعذر إنشاء العرض' : 'Could not build the offer', err.message, 'error');
+          return;
+        }
       }
 
       const today = new Date().toISOString().split('T')[0];
@@ -907,7 +971,7 @@
         sector: state.sector,
         currency: state.currency,
         language: state.lang,
-        vatPercent: 0,
+        vatPercent: catalogVatPercent(),
         profitMargin: 20,
         offerStatus: 'Pending',
         rawInquiry: state.rawInquiry,
@@ -1078,14 +1142,25 @@
     async function copyWhatsApp() {
       const d = state.activeProposal;
       if (!d) return;
-      const { subtotal, vatPct, vatAmount, grandTotal, totalDays } = computeProposalFinancials(d);
+      const { subtotal, vatPct, vatAmount, grandTotal, totalDays, marginPct, profitAmount } = computeProposalFinancials(d);
       const isAr = state.lang === 'ar';
 
-      const vatLines = vatPct > 0
+      const marginLines = marginPct > 0
         ? (isAr
-            ? [`*الإجمالي الفرعي:* ${formatMoney(subtotal, d.currency)}`, `*ضريبة القيمة المضافة (${vatPct}%):* ${formatMoney(vatAmount, d.currency)}`]
-            : [`*Subtotal:* ${formatMoney(subtotal, d.currency)}`, `*VAT (${vatPct}%):* ${formatMoney(vatAmount, d.currency)}`])
+            ? [`*هامش الخدمة (${marginPct}%):* ${formatMoney(profitAmount, d.currency)}`]
+            : [`*Service margin (${marginPct}%):* ${formatMoney(profitAmount, d.currency)}`])
         : [];
+      const vatLines = [
+        ...(isAr
+          ? [`*الإجمالي الفرعي:* ${formatMoney(subtotal, d.currency)}`]
+          : [`*Subtotal:* ${formatMoney(subtotal, d.currency)}`]),
+        ...marginLines,
+        ...(vatPct > 0
+          ? [isAr
+              ? `*ضريبة القيمة المضافة (${vatPct}%):* ${formatMoney(vatAmount, d.currency)}`
+              : `*VAT (${vatPct}%):* ${formatMoney(vatAmount, d.currency)}`]
+          : []),
+      ];
 
       const text = isAr
         ? [
@@ -1173,7 +1248,16 @@
     }
 
     function parseNum(v, fallback = 0) {
-      const f = parseFloat(String(v ?? '').replace(/[^0-9.-]/g, ''));
+      let s = String(v ?? '').trim().replace(/[^0-9.,-]/g, '');
+      if (s.includes(',') && s.includes('.')) {
+        // The last separator is the decimal point; the other one is a thousands separator.
+        if (s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.');
+        else s = s.replace(/,/g, '');
+      } else if (s.includes(',')) {
+        // One comma followed by 1-2 digits is a decimal; otherwise it is a thousands separator.
+        s = /,\d{1,2}$/.test(s) ? s.replace(',', '.') : s.replace(/,/g, '');
+      }
+      const f = parseFloat(s);
       return Number.isFinite(f) ? f : fallback;
     }
 
@@ -1205,6 +1289,7 @@
           Unit_Price_SAR: parseNum(norm.unit_price_sar, 0),
           Unit_Price_AED: parseNum(norm.unit_price_aed, 0),
           Timeframe_Days: Math.max(1, Math.round(parseNum(norm.timeframe_days, 1))),
+          VAT_Percent: norm.vat_percent === undefined || norm.vat_percent === '' ? 14 : parseNum(norm.vat_percent, 14),
           Standard_Scope_Note: String(norm.standard_scope_note || '').trim(),
           Standard_Scope_Note_AR: String(norm.standard_scope_note_ar || '').trim(),
         };
@@ -1244,6 +1329,7 @@
           Unit_Price_SAR: parseNum(rw[idx('Unit_Price_SAR')]),
           Unit_Price_AED: parseNum(rw[idx('Unit_Price_AED')]),
           Timeframe_Days: Math.max(1, Math.round(parseNum(rw[idx('Timeframe_Days')], 1))),
+          VAT_Percent: idx('VAT_Percent') !== -1 && rw[idx('VAT_Percent')] !== '' ? parseNum(rw[idx('VAT_Percent')], 14) : 14,
           Standard_Scope_Note: rw[idx('Standard_Scope_Note')] || '',
           Standard_Scope_Note_AR: idx('Standard_Scope_Note_AR') !== -1 ? (rw[idx('Standard_Scope_Note_AR')] || '') : '',
         });
@@ -1618,6 +1704,8 @@
       if (sg) sg.textContent = formatMoney(grandTotal, d.currency);
       if (sv) sv.textContent = formatMoney(vatAmount, d.currency);
       if (sp) sp.textContent = formatMoney(profitAmount, d.currency);
+      const mc = document.getElementById('margin-amount-cell');
+      if (mc) mc.textContent = formatMoney(profitAmount, d.currency);
       if (td) td.textContent = `${totalDays} ${t('daysShort')}`;
       if (db) db.textContent = t('estDuration', totalDays);
       if (sd) sd.textContent = `${totalDays} ${t('daysUnit')}`;
@@ -1844,6 +1932,12 @@
                           <tr>
                             <td colspan="4" class="pt-3 pb-1 px-3 text-end text-xs font-semibold text-slate-500">${esc(t('subtotal'))}</td>
                             <td id="subtotal-cell" dir="ltr" class="pt-3 pb-1 px-3 text-end text-sm font-semibold text-slate-700 tabular-nums whitespace-nowrap">${formatMoney(subtotal, d.currency)}</td>
+                            <td></td>
+                            <td class="no-print"></td>
+                          </tr>
+                          <tr>
+                            <td colspan="4" class="py-1 px-3 text-end text-xs font-semibold text-slate-500">${state.lang === 'ar' ? 'هامش الخدمة' : 'Service margin'} (${marginPct}%)</td>
+                            <td id="margin-amount-cell" dir="ltr" class="py-1 px-3 text-end text-sm font-semibold text-slate-700 tabular-nums whitespace-nowrap">${formatMoney(profitAmount, d.currency)}</td>
                             <td></td>
                             <td class="no-print"></td>
                           </tr>
